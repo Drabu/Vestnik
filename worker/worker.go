@@ -5,6 +5,8 @@ import (
 	"log"
 	"os"
 
+	"schedular/db"
+
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 )
@@ -15,7 +17,7 @@ type Worker struct {
 	handler *TaskHandler
 }
 
-func NewWorker() (*Worker, error) {
+func NewWorker(neo4jClient *db.Neo4jClient) (*Worker, error) {
 	redisURL := os.Getenv("REDIS_URL")
 	if redisURL == "" {
 		return nil, fmt.Errorf("REDIS_URL environment variable not set")
@@ -44,7 +46,7 @@ func NewWorker() (*Worker, error) {
 		},
 	)
 
-	handler := NewTaskHandler()
+	handler := NewTaskHandler(neo4jClient)
 	mux := asynq.NewServeMux()
 	mux.HandleFunc(TypeTaskReminder, handler.HandleTaskReminder)
 

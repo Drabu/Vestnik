@@ -1,4 +1,4 @@
-module vestnik
+module schedular
 
 go 1.22
 

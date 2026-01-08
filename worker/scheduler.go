@@ -7,8 +7,8 @@ import (
 	"os"
 	"time"
 
-	"vestnik/db"
-	"vestnik/models"
+	"schedular/db"
+	"schedular/models"
 
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
@@ -49,50 +49,85 @@ func (s *Scheduler) Close() error {
 }
 
 func (s *Scheduler) ScheduleTaskReminders(ctx context.Context) error {
-	now := time.Now()
-	today := now.Format("2006-01-02")
-	currentMinutes := now.Hour()*60 + now.Minute()
+	nowUTC := time.Now().UTC()
 
-	timelines, err := s.neo4jClient.GetAllTimelinesForDate(ctx, today)
-	if err != nil {
-		return fmt.Errorf("failed to get timelines: %w", err)
+	// Get timelines for multiple dates to handle timezone differences
+	// (e.g., it could be Jan 8 in IST but still Jan 7 in UTC)
+	dates := []string{
+		nowUTC.Add(-24 * time.Hour).Format("2006-01-02"), // yesterday UTC
+		nowUTC.Format("2006-01-02"),                      // today UTC
+		nowUTC.Add(24 * time.Hour).Format("2006-01-02"),  // tomorrow UTC
 	}
 
 	scheduledCount := 0
-	for _, timeline := range timelines {
-		for _, entry := range timeline.Entries {
-			if entry.CompletionStatus != models.StatusNone {
-				continue
+	for _, queryDate := range dates {
+		timelines, err := s.neo4jClient.GetAllTimelinesForDate(ctx, queryDate)
+		if err != nil {
+			log.Printf("Failed to get timelines for %s: %v", queryDate, err)
+			continue
+		}
+
+		for _, timeline := range timelines {
+			// Get user's timezone, default to Asia/Kolkata if not set
+			defaultTz := "Asia/Kolkata"
+			tzName := timeline.UserTimezone
+			if tzName == "" {
+				tzName = defaultTz
 			}
-
-			reminderMinutes := entry.StartMinutes - 5
-			if reminderMinutes <= currentMinutes {
-				continue
-			}
-
-			delay := time.Duration(reminderMinutes-currentMinutes) * time.Minute
-
-			payload := TaskReminderPayload{
-				UserID:       timeline.UserID,
-				EntryID:      entry.ID,
-				HabitName:    entry.HabitName(),
-				StartMinutes: entry.StartMinutes,
-			}
-
-			task, err := NewTaskReminderTask(payload)
+			userLoc, err := time.LoadLocation(tzName)
 			if err != nil {
-				log.Printf("Failed to create task for entry %s: %v", entry.ID, err)
+				log.Printf("Invalid timezone %s for user %s, falling back to %s: %v", tzName, timeline.UserID, defaultTz, err)
+				userLoc, _ = time.LoadLocation(defaultTz)
+			}
+
+			// Get current time in user's timezone
+			userNow := nowUTC.In(userLoc)
+			userToday := userNow.Format("2006-01-02")
+
+			// Skip if timeline date doesn't match user's local date
+			if timeline.Date != userToday {
 				continue
 			}
 
-			_, err = s.client.Enqueue(task, asynq.ProcessIn(delay))
-			if err != nil {
-				log.Printf("Failed to enqueue task for entry %s: %v", entry.ID, err)
-				continue
-			}
+			currentMinutes := userNow.Hour()*60 + userNow.Minute()
 
-			scheduledCount++
-			log.Printf("📅 Scheduled reminder for user %s, task %s in %v", timeline.UserID, entry.HabitName(), delay)
+			for _, entry := range timeline.Entries {
+				if entry.CompletionStatus != models.StatusNone {
+					continue
+				}
+
+				reminderMinutes := entry.StartMinutes - 5
+				if reminderMinutes <= currentMinutes {
+					continue
+				}
+
+				delay := time.Duration(reminderMinutes-currentMinutes) * time.Minute
+
+				payload := TaskReminderPayload{
+					UserID:       timeline.UserID,
+					EntryID:      entry.ID,
+					HabitName:    entry.HabitName(),
+					StartMinutes: entry.StartMinutes,
+				}
+
+				task, err := NewTaskReminderTask(payload, timeline.Date)
+				if err != nil {
+					log.Printf("Failed to create task for entry %s: %v", entry.ID, err)
+					continue
+				}
+
+				_, err = s.client.Enqueue(task, asynq.ProcessIn(delay))
+				if err != nil {
+					// Skip logging for duplicate task errors (expected behavior)
+					if err.Error() != "task already exists" {
+						log.Printf("Failed to enqueue task for entry %s: %v", entry.ID, err)
+					}
+					continue
+				}
+
+				scheduledCount++
+				log.Printf("📅 Scheduled reminder for user %s, task %s in %v", timeline.UserID, entry.HabitName(), delay)
+			}
 		}
 	}
 

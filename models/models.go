@@ -44,10 +44,11 @@ func (e TimelineEntry) HabitName() string {
 }
 
 type Timeline struct {
-	ID        string          `json:"id"`
-	UserID    string          `json:"userId"`
-	Date      string          `json:"date"`
-	Entries   []TimelineEntry `json:"entries"`
-	CreatedAt string          `json:"createdAt"`
-	UpdatedAt string          `json:"updatedAt"`
+	ID           string          `json:"id"`
+	UserID       string          `json:"userId"`
+	UserTimezone string          `json:"userTimezone"` // IANA timezone e.g. "Asia/Kolkata"
+	Date         string          `json:"date"`
+	Entries      []TimelineEntry `json:"entries"`
+	CreatedAt    string          `json:"createdAt"`
+	UpdatedAt    string          `json:"updatedAt"`
 }

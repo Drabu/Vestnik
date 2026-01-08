@@ -3,7 +3,7 @@ package db
 import (
 	"context"
 
-	"vestnik/models"
+	"schedular/models"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
 )
@@ -17,7 +17,7 @@ func (c *Neo4jClient) GetAllTimelinesForDate(ctx context.Context, date string) (
 			MATCH (u:User)-[:HAS_TIMELINE]->(t:Timeline {date: $date})
 			OPTIONAL MATCH (t)-[r:HAS_EVENT|HAS_COMPOUND_EVENT]->(e:Event)
 			OPTIONAL MATCH (h:Habit {id: e.habitId})
-			RETURN t, u.id as userId, collect({
+			RETURN t, u.id as userId, u.timezone as userTimezone, collect({
 				event: e,
 				habit: h,
 				relType: type(r)
@@ -33,10 +33,15 @@ func (c *Neo4jClient) GetAllTimelinesForDate(ctx context.Context, date string) (
 			record := result.Record()
 			timelineNode := record.Values[0].(neo4j.Node)
 			userID := record.Values[1].(string)
-			eventsData := record.Values[2].([]interface{})
+			userTimezone := ""
+			if tz, ok := record.Values[2].(string); ok {
+				userTimezone = tz
+			}
+			eventsData := record.Values[3].([]interface{})
 
 			timeline := nodeToTimeline(timelineNode)
 			timeline.UserID = userID
+			timeline.UserTimezone = userTimezone
 
 			for _, eventData := range eventsData {
 				eventMap := eventData.(map[string]interface{})

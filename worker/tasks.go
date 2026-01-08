@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
+
+	"schedular/db"
 
 	"github.com/hibiken/asynq"
 )
@@ -20,20 +23,34 @@ type TaskReminderPayload struct {
 	StartMinutes int    `json:"startMinutes"`
 }
 
-func NewTaskReminderTask(payload TaskReminderPayload) (*asynq.Task, error) {
+func NewTaskReminderTask(payload TaskReminderPayload, date string) (*asynq.Task, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeTaskReminder, data), nil
+	// Use unique task ID based on entry ID and date to prevent duplicates
+	// Retain task info for 24 hours so the same task can't be re-added after processing
+	// MaxRetry 0 - don't retry notifications (would cause duplicates)
+	taskID := fmt.Sprintf("reminder:%s:%s", date, payload.EntryID)
+	return asynq.NewTask(
+		TypeTaskReminder,
+		data,
+		asynq.TaskID(taskID),
+		asynq.Retention(24*time.Hour),
+		asynq.MaxRetry(0),
+	), nil
 }
 
 type TaskHandler struct {
-	// Will add FCM client here later
+	alexaNotifier *AlexaNotifier
+	neo4jClient   *db.Neo4jClient
 }
 
-func NewTaskHandler() *TaskHandler {
-	return &TaskHandler{}
+func NewTaskHandler(neo4jClient *db.Neo4jClient) *TaskHandler {
+	return &TaskHandler{
+		alexaNotifier: NewAlexaNotifier(),
+		neo4jClient:   neo4jClient,
+	}
 }
 
 func (h *TaskHandler) HandleTaskReminder(ctx context.Context, t *asynq.Task) error {
@@ -42,10 +59,26 @@ func (h *TaskHandler) HandleTaskReminder(ctx context.Context, t *asynq.Task) err
 		return fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
 
-	log.Printf("🔔 Sending reminder to user %s for task %s (%s) at %d minutes",
-		payload.UserID, payload.EntryID, payload.HabitName, payload.StartMinutes)
+	alexaCode, err := h.neo4jClient.GetUserAlexaCode(ctx, payload.UserID)
+	if err != nil {
+		log.Printf("Failed to get Alexa code for user %s: %v", payload.UserID, err)
+		return fmt.Errorf("failed to get Alexa code: %w", err)
+	}
 
-	// TODO: Implement FCM notification here
+	if alexaCode == "" {
+		log.Printf("User %s has no Alexa access code configured, skipping notification", payload.UserID)
+		return nil
+	}
 
+	message := fmt.Sprintf("Reminder: %s starts in 5 minutes", payload.HabitName)
+
+	log.Printf("🔔 Sending Alexa reminder for %s to user %s", payload.HabitName, payload.UserID)
+
+	if err := h.alexaNotifier.SendNotification(alexaCode, message); err != nil {
+		log.Printf("Failed to send Alexa notification: %v", err)
+		return err
+	}
+
+	log.Printf("✅ Sent Alexa notification for %s", payload.HabitName)
 	return nil
 }

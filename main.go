@@ -8,12 +8,12 @@ import (
 	"syscall"
 	"time"
 
-	"vestnik/db"
-	"vestnik/worker"
+	"schedular/db"
+	"schedular/worker"
 )
 
 func main() {
-	log.Println("🔔 Vestnik - The Messenger - Starting...")
+	log.Println("🔔 Schedular - Starting...")
 
 	neo4jClient, err := db.NewNeo4jClient()
 	if err != nil {
@@ -29,7 +29,7 @@ func main() {
 	}
 	log.Println("Connected to Neo4j successfully")
 
-	w, err := worker.NewWorker()
+	w, err := worker.NewWorker(neo4jClient)
 	if err != nil {
 		log.Fatalf("Failed to create worker: %v", err)
 	}
@@ -51,14 +51,14 @@ func main() {
 		scheduler.StartPeriodicScheduling(context.Background())
 	}()
 
-	log.Println("🚀 Vestnik is running!")
+	log.Println("🚀 Schedular is running!")
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	log.Println("Shutting down Vestnik...")
+	log.Println("Shutting down Schedular...")
 	w.Stop()
 	scheduler.Close()
-	log.Println("Vestnik stopped. До свидания!")
+	log.Println("Schedular stopped.")
 }

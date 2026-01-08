@@ -43,3 +43,31 @@ func (c *Neo4jClient) VerifyConnection(ctx context.Context) error {
 func (c *Neo4jClient) Close(ctx context.Context) error {
 	return c.Driver.Close(ctx)
 }
+
+func (c *Neo4jClient) GetUserAlexaCode(ctx context.Context, userID string) (string, error) {
+	session := c.Driver.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeRead})
+	defer session.Close(ctx)
+
+	result, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (interface{}, error) {
+		query := `MATCH (u:User {id: $id}) RETURN u.alexaAccessCode as code`
+		result, err := tx.Run(ctx, query, map[string]interface{}{"id": userID})
+		if err != nil {
+			return "", err
+		}
+
+		if result.Next(ctx) {
+			record := result.Record()
+			code, _ := record.Get("code")
+			if code == nil {
+				return "", nil
+			}
+			return code.(string), nil
+		}
+		return "", fmt.Errorf("user not found")
+	})
+
+	if err != nil {
+		return "", err
+	}
+	return result.(string), nil
+}
