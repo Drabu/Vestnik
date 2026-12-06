@@ -17,7 +17,7 @@ type Worker struct {
 	handler *TaskHandler
 }
 
-func NewWorker(neo4jClient *db.Neo4jClient) (*Worker, error) {
+func NewWorker(dbClient *db.Client) (*Worker, error) {
 	redisURL := os.Getenv("REDIS_URL")
 	if redisURL == "" {
 		return nil, fmt.Errorf("REDIS_URL environment variable not set")
@@ -46,7 +46,7 @@ func NewWorker(neo4jClient *db.Neo4jClient) (*Worker, error) {
 		},
 	)
 
-	handler := NewTaskHandler(neo4jClient)
+	handler := NewTaskHandler(dbClient)
 	mux := asynq.NewServeMux()
 	mux.HandleFunc(TypeTaskReminder, handler.HandleTaskReminder)
 

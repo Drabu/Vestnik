@@ -15,26 +15,26 @@ import (
 func main() {
 	log.Println("🔔 Schedular - Starting...")
 
-	neo4jClient, err := db.NewNeo4jClient()
-	if err != nil {
-		log.Fatalf("Failed to create Neo4j client: %v", err)
-	}
-	defer neo4jClient.Close(context.Background())
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if err := neo4jClient.VerifyConnection(ctx); err != nil {
-		log.Fatalf("Failed to connect to Neo4j: %v", err)
+	dbClient, err := db.NewClientFromEnv(ctx)
+	if err != nil {
+		log.Fatalf("Failed to create Postgres client: %v", err)
 	}
-	log.Println("Connected to Neo4j successfully")
+	defer dbClient.Close()
 
-	w, err := worker.NewWorker(neo4jClient)
+	if err := dbClient.VerifyConnection(ctx); err != nil {
+		log.Fatalf("Failed to connect to Postgres: %v", err)
+	}
+	log.Println("Connected to Postgres successfully")
+
+	w, err := worker.NewWorker(dbClient)
 	if err != nil {
 		log.Fatalf("Failed to create worker: %v", err)
 	}
 
-	scheduler, err := worker.NewScheduler(neo4jClient)
+	scheduler, err := worker.NewScheduler(dbClient)
 	if err != nil {
 		log.Fatalf("Failed to create scheduler: %v", err)
 	}

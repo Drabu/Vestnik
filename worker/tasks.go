@@ -42,14 +42,16 @@ func NewTaskReminderTask(payload TaskReminderPayload, date string) (*asynq.Task,
 }
 
 type TaskHandler struct {
-	alexaNotifier *AlexaNotifier
-	neo4jClient   *db.Neo4jClient
+	alexaNotifier        *AlexaNotifier
+	alexaReminderService *AlexaReminderService
+	dbClient             *db.Client
 }
 
-func NewTaskHandler(neo4jClient *db.Neo4jClient) *TaskHandler {
+func NewTaskHandler(dbClient *db.Client) *TaskHandler {
 	return &TaskHandler{
-		alexaNotifier: NewAlexaNotifier(),
-		neo4jClient:   neo4jClient,
+		alexaNotifier:        NewAlexaNotifier(),
+		alexaReminderService: NewAlexaReminderService(),
+		dbClient:             dbClient,
 	}
 }
 
@@ -59,7 +61,7 @@ func (h *TaskHandler) HandleTaskReminder(ctx context.Context, t *asynq.Task) err
 		return fmt.Errorf("failed to unmarshal payload: %w", err)
 	}
 
-	alexaCode, err := h.neo4jClient.GetUserAlexaCode(ctx, payload.UserID)
+	alexaCode, err := h.dbClient.GetUserAlexaCode(ctx, payload.UserID)
 	if err != nil {
 		log.Printf("Failed to get Alexa code for user %s: %v", payload.UserID, err)
 		return fmt.Errorf("failed to get Alexa code: %w", err)
@@ -80,5 +82,51 @@ func (h *TaskHandler) HandleTaskReminder(ctx context.Context, t *asynq.Task) err
 	}
 
 	log.Printf("✅ Sent Alexa notification for %s", payload.HabitName)
+
+	// Also create an Alexa Reminder for the actual habit start time
+	h.createAlexaReminder(ctx, payload)
+
 	return nil
+}
+
+// createAlexaReminder attempts to create a native Alexa reminder for the habit start time
+func (h *TaskHandler) createAlexaReminder(ctx context.Context, payload TaskReminderPayload) {
+	settings, err := h.dbClient.GetUserAlexaReminderSettings(ctx, payload.UserID)
+	if err != nil {
+		log.Printf("Failed to get Alexa reminder settings for user %s: %v", payload.UserID, err)
+		return
+	}
+
+	if settings.AccessToken == "" {
+		log.Printf("User %s has no Alexa Reminder access token configured, skipping reminder creation", payload.UserID)
+		return
+	}
+
+	timezone, err := h.dbClient.GetUserTimezone(ctx, payload.UserID)
+	if err != nil {
+		log.Printf("Failed to get timezone for user %s, using UTC: %v", payload.UserID, err)
+		timezone = "UTC"
+	}
+
+	// Calculate the actual start time (current notification is 5 min before)
+	// StartMinutes is minutes from midnight
+	now := time.Now()
+	startTime := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	startTime = startTime.Add(time.Duration(payload.StartMinutes) * time.Minute)
+	scheduledTime := startTime.Format("2006-01-02T15:04:00")
+
+	apiEndpoint := settings.ApiEndpoint
+	if apiEndpoint == "" {
+		apiEndpoint = "https://api.amazonalexa.com"
+	}
+
+	message := fmt.Sprintf("Time to start: %s", payload.HabitName)
+
+	resp, err := h.alexaReminderService.CreateReminder(apiEndpoint, settings.AccessToken, scheduledTime, timezone, message)
+	if err != nil {
+		log.Printf("Failed to create Alexa reminder for user %s: %v", payload.UserID, err)
+		return
+	}
+
+	log.Printf("✅ Created Alexa reminder for %s (alertToken: %s)", payload.HabitName, resp.AlertToken)
 }

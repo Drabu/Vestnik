@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -14,12 +15,27 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-type Scheduler struct {
-	client      *asynq.Client
-	neo4jClient *db.Neo4jClient
+type TimelineReader interface {
+	GetAllTimelinesForDate(ctx context.Context, date string) ([]models.Timeline, error)
 }
 
-func NewScheduler(neo4jClient *db.Neo4jClient) (*Scheduler, error) {
+type Enqueuer interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+type Scheduler struct {
+	client   Enqueuer
+	closer   func() error
+	timeline TimelineReader
+	now      func() time.Time
+}
+
+// NewSchedulerWith builds a scheduler from explicit parts; used by tests.
+func NewSchedulerWith(enq Enqueuer, reader TimelineReader, now func() time.Time) *Scheduler {
+	return &Scheduler{client: enq, closer: func() error { return nil }, timeline: reader, now: now}
+}
+
+func NewScheduler(dbClient *db.Client) (*Scheduler, error) {
 	redisURL := os.Getenv("REDIS_URL")
 	if redisURL == "" {
 		return nil, fmt.Errorf("REDIS_URL environment variable not set")
@@ -39,17 +55,19 @@ func NewScheduler(neo4jClient *db.Neo4jClient) (*Scheduler, error) {
 	client := asynq.NewClient(redisOpt)
 
 	return &Scheduler{
-		client:      client,
-		neo4jClient: neo4jClient,
+		client:   client,
+		closer:   client.Close,
+		timeline: dbClient,
+		now:      time.Now,
 	}, nil
 }
 
 func (s *Scheduler) Close() error {
-	return s.client.Close()
+	return s.closer()
 }
 
 func (s *Scheduler) ScheduleTaskReminders(ctx context.Context) error {
-	nowUTC := time.Now().UTC()
+	nowUTC := s.now().UTC()
 
 	// Get timelines for multiple dates to handle timezone differences
 	// (e.g., it could be Jan 8 in IST but still Jan 7 in UTC)
@@ -61,7 +79,7 @@ func (s *Scheduler) ScheduleTaskReminders(ctx context.Context) error {
 
 	scheduledCount := 0
 	for _, queryDate := range dates {
-		timelines, err := s.neo4jClient.GetAllTimelinesForDate(ctx, queryDate)
+		timelines, err := s.timeline.GetAllTimelinesForDate(ctx, queryDate)
 		if err != nil {
 			log.Printf("Failed to get timelines for %s: %v", queryDate, err)
 			continue
@@ -119,7 +137,7 @@ func (s *Scheduler) ScheduleTaskReminders(ctx context.Context) error {
 				_, err = s.client.Enqueue(task, asynq.ProcessIn(delay))
 				if err != nil {
 					// Skip logging for duplicate task errors (expected behavior)
-					if err.Error() != "task already exists" {
+					if !errors.Is(err, asynq.ErrTaskIDConflict) && !errors.Is(err, asynq.ErrDuplicateTask) {
 						log.Printf("Failed to enqueue task for entry %s: %v", entry.ID, err)
 					}
 					continue
