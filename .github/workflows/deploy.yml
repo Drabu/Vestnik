@@ -1,0 +1,74 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04-arm # native arm64, no QEMU
+    env:
+      IMAGE: ghcr.io/drabu/rythmn-schedular
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Ensure yq
+        run: |
+          if ! command -v yq >/dev/null 2>&1; then
+            sudo wget -qO /usr/local/bin/yq \
+              https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_arm64
+            sudo chmod +x /usr/local/bin/yq
+          fi
+          yq --version
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Drabu/tracker_infra
+          ssh-key: ${{ secrets.INFRA_DEPLOY_KEY }}
+          path: infra
+
+      - name: Bump newTag and push
+        working-directory: infra
+        env:
+          TAG: ${{ github.sha }}
+        # select by image name, not index; retry because the other rythmn repos push here too
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase origin main
+            yq -i '(.images[] | select(.name == env(IMAGE))).newTag = strenv(TAG)' kustomization.yaml
+            git add kustomization.yaml
+            git diff --cached --quiet && { echo "no change"; exit 0; }
+            git commit -qm "deploy(rythmn-schedular): ${TAG}"
+            git push -q origin HEAD:main && exit 0
+            git reset -q --hard origin/main
+            sleep $((i * 3))
+          done
+          exit 1
