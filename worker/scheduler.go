@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"schedular/db"
@@ -66,6 +67,12 @@ func (s *Scheduler) Close() error {
 	return s.closer()
 }
 
+// Evening nudge for unfinished anytime entries: 19:00 user-local, one 5-minute tick wide.
+const (
+	nudgeMinutes = 19 * 60
+	nudgeWindow  = 5
+)
+
 func (s *Scheduler) ScheduleTaskReminders(ctx context.Context) error {
 	nowUTC := s.now().UTC()
 
@@ -109,8 +116,28 @@ func (s *Scheduler) ScheduleTaskReminders(ctx context.Context) error {
 
 			currentMinutes := userNow.Hour()*60 + userNow.Minute()
 
+			// Evening nudge: sent from the first tick in the 19:00 window so it sees live statuses.
+			if currentMinutes >= nudgeMinutes && currentMinutes < nudgeMinutes+nudgeWindow {
+				var todo []string
+				for _, entry := range timeline.Entries {
+					if entry.IsAnytime && entry.CompletionStatus == models.StatusNone {
+						todo = append(todo, entry.HabitName())
+					}
+				}
+				if len(todo) > 0 {
+					payload := TaskReminderPayload{UserID: timeline.UserID, EntryID: "anytime:" + timeline.UserID, HabitName: strings.Join(todo, ", "), Anytime: true}
+					if task, err := NewTaskReminderTask(payload, timeline.Date); err == nil {
+						if _, err := s.client.Enqueue(task); err == nil {
+							scheduledCount++
+						} else if !errors.Is(err, asynq.ErrTaskIDConflict) && !errors.Is(err, asynq.ErrDuplicateTask) {
+							log.Printf("Failed to enqueue anytime nudge for %s: %v", timeline.UserID, err)
+						}
+					}
+				}
+			}
+
 			for _, entry := range timeline.Entries {
-				if entry.CompletionStatus != models.StatusNone {
+				if entry.CompletionStatus != models.StatusNone || entry.IsAnytime {
 					continue
 				}
 

@@ -32,6 +32,7 @@ type TimelineEntry struct {
 	CompletionStatus CompletionStatus `json:"completionStatus"`
 	Notes            string           `json:"notes,omitempty"`
 	IsCompound       bool             `json:"isCompound"`
+	IsAnytime        bool             `json:"isAnytime"`
 	CreatedAt        string           `json:"createdAt,omitempty"`
 	UpdatedAt        string           `json:"updatedAt,omitempty"`
 }

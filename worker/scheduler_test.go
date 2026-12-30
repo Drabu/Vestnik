@@ -162,3 +162,48 @@ func TestScheduleRemindersDefaultsToKolkataWithoutProfile(t *testing.T) {
 		t.Errorf("delay = %v, want 25m", enq.got[0].delay)
 	}
 }
+
+func TestAnytimeEntriesGetEveningNudgeOnly(t *testing.T) {
+	ctx := context.Background()
+	mustExec(t, `INSERT INTO habits(id, title) VALUES ('h-tax', 'File Taxes'), ('h-bank', 'Call Bank'), ('h-gym', 'Gym')`)
+	seedUser(t, "u-any", "Asia/Kolkata")
+	seedEvent(t, "u-any", "2026-12-07", "e-tax", "h-tax", 0, "none")
+	seedEvent(t, "u-any", "2026-12-07", "e-bank", "h-bank", 0, "completed")
+	seedEvent(t, "u-any", "2026-12-07", "e-gym", "h-gym", 21*60, "none")
+	mustExec(t, `UPDATE events SET is_anytime = true, duration_minutes = 0 WHERE id IN ('e-tax', 'e-bank')`)
+
+	payloads := func(now time.Time) []TaskReminderPayload {
+		enq := &fakeEnqueuer{}
+		s := NewSchedulerWith(enq, &db.Client{Pool: testPool}, func() time.Time { return now })
+		if err := s.ScheduleTaskReminders(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var out []TaskReminderPayload
+		for _, e := range enq.got {
+			var p TaskReminderPayload
+			_ = json.Unmarshal(e.task.Payload(), &p)
+			if p.UserID == "u-any" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+
+	// 08:00 IST: only the timed Gym reminder, no 00:00 reminder for anytime entries.
+	got := payloads(time.Date(2026, 12, 7, 2, 30, 0, 0, time.UTC))
+	if len(got) != 1 || got[0].EntryID != "e-gym" {
+		t.Fatalf("morning: %+v", got)
+	}
+
+	// 19:02 IST: one nudge naming only the unfinished anytime entry.
+	got = payloads(time.Date(2026, 12, 7, 13, 32, 0, 0, time.UTC))
+	var nudges []TaskReminderPayload
+	for _, p := range got {
+		if p.Anytime {
+			nudges = append(nudges, p)
+		}
+	}
+	if len(nudges) != 1 || nudges[0].HabitName != "File Taxes" {
+		t.Fatalf("evening nudge: %+v", got)
+	}
+}

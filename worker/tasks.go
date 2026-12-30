@@ -21,6 +21,8 @@ type TaskReminderPayload struct {
 	EntryID      string `json:"entryId"`
 	HabitName    string `json:"habitName"`
 	StartMinutes int    `json:"startMinutes"`
+	// Anytime marks the evening nudge; HabitName then lists every unfinished anytime entry.
+	Anytime bool `json:"anytime,omitempty"`
 }
 
 func NewTaskReminderTask(payload TaskReminderPayload, date string) (*asynq.Task, error) {
@@ -73,6 +75,9 @@ func (h *TaskHandler) HandleTaskReminder(ctx context.Context, t *asynq.Task) err
 	}
 
 	message := fmt.Sprintf("Reminder: %s starts in 5 minutes", payload.HabitName)
+	if payload.Anytime {
+		message = "Still to do today: " + payload.HabitName
+	}
 
 	log.Printf("🔔 Sending Alexa reminder for %s to user %s", payload.HabitName, payload.UserID)
 
@@ -84,7 +89,9 @@ func (h *TaskHandler) HandleTaskReminder(ctx context.Context, t *asynq.Task) err
 	log.Printf("✅ Sent Alexa notification for %s", payload.HabitName)
 
 	// Also create an Alexa Reminder for the actual habit start time
-	h.createAlexaReminder(ctx, payload)
+	if !payload.Anytime {
+		h.createAlexaReminder(ctx, payload)
+	}
 
 	return nil
 }

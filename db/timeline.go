@@ -9,7 +9,7 @@ import (
 
 const timelinesForDateSQL = `
 SELECT t.id, t.user_id, COALESCE(p.timezone, ''), to_char(t.date, 'YYYY-MM-DD'), t.created_at, t.updated_at,
-       e.id, e.habit_id, e.start_minutes, e.duration_minutes, e.points, e.completion_status::text, e.notes, e.is_compound,
+       e.id, e.habit_id, e.start_minutes, e.duration_minutes, e.points, e.completion_status::text, e.notes, e.is_compound, e.is_anytime,
        h.id, h.title, h.category, h.icon, h.description
 FROM timelines t
 LEFT JOIN profiles p ON p.user_id = t.user_id
@@ -33,11 +33,11 @@ func (c *Client) GetAllTimelinesForDate(ctx context.Context, date string) ([]mod
 			createdAt, updatedAt                 time.Time
 			eID, eHabitID, eStatus, eNotes       *string
 			eStart, eDuration, ePoints           *int32
-			eCompound                            *bool
+			eCompound, eAnytime                  *bool
 			hID, hTitle, hCategory, hIcon, hDesc *string
 		)
 		if err := rows.Scan(&tl.ID, &tl.UserID, &tl.UserTimezone, &tl.Date, &createdAt, &updatedAt,
-			&eID, &eHabitID, &eStart, &eDuration, &ePoints, &eStatus, &eNotes, &eCompound,
+			&eID, &eHabitID, &eStart, &eDuration, &ePoints, &eStatus, &eNotes, &eCompound, &eAnytime,
 			&hID, &hTitle, &hCategory, &hIcon, &hDesc); err != nil {
 			return nil, err
 		}
@@ -61,6 +61,7 @@ func (c *Client) GetAllTimelinesForDate(ctx context.Context, date string) ([]mod
 			CompletionStatus: models.CompletionStatus(*eStatus),
 			Notes:            *eNotes,
 			IsCompound:       *eCompound,
+			IsAnytime:        *eAnytime,
 		}
 		if hID != nil {
 			entry.Habit = &models.Habit{ID: *hID, Title: *hTitle, Category: *hCategory, Icon: *hIcon, Description: *hDesc}

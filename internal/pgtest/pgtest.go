@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -74,18 +75,8 @@ func connectWithRetry(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return nil, lastErr
 }
 
-// applySchema runs the Up half of the backend's goose migration so tests share the real schema.
+// applySchema runs the Up half of every backend goose migration, in order, so tests share the real schema.
 func applySchema(ctx context.Context, pool *pgxpool.Pool) error {
-	_, self, _, _ := runtime.Caller(0)
-	path := filepath.Join(filepath.Dir(self), "..", "..", "..", "backend", "db", "migrations", "0001_init.sql")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read backend migration: %w", err)
-	}
-	up := string(raw)
-	if i := strings.Index(up, "-- +goose Down"); i >= 0 {
-		up = up[:i]
-	}
 	var exists bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.events') IS NOT NULL`).Scan(&exists); err != nil {
 		return err
@@ -93,6 +84,24 @@ func applySchema(ctx context.Context, pool *pgxpool.Pool) error {
 	if exists {
 		return nil
 	}
-	_, err = pool.Exec(ctx, up)
-	return err
+	_, self, _, _ := runtime.Caller(0)
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(self), "..", "..", "..", "backend", "db", "migrations", "*.sql"))
+	if err != nil || len(files) == 0 {
+		return fmt.Errorf("read backend migrations: %v", err)
+	}
+	sort.Strings(files)
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read backend migration: %w", err)
+		}
+		up := string(raw)
+		if i := strings.Index(up, "-- +goose Down"); i >= 0 {
+			up = up[:i]
+		}
+		if _, err := pool.Exec(ctx, up); err != nil {
+			return fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+	}
+	return nil
 }
